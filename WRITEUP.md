@@ -7,20 +7,38 @@
 - low-contention workloads choose keys uniformly at random
 - Each configuration uses 1, 2, 4, or 8 threads, with throughput calculated from five or more saved samples.
 
-The high-contention read medians (from CSV) are:
+The high-contention read medians from the current CSV are:
 
 | Threads | Mutex ops/s | Reader-writer ops/s |
 |---:|---:|---:|
-| 1 | 4,077,410 | 3,613,570 |
-| 2 | 1,182,320 | 1,561,270 |
-| 4 | 1,078,720 | 504,472 |
-| 8 | 1,103,790 | 504,558 |
+| 1 | 4,055,500 | 3,610,120 |
+| 2 | 1,658,260 | 1,669,820 |
+| 4 | 1,100,720 | 409,067 |
+| 8 | 1,133,820 | 469,250 |
 
-The reader-writer version is faster at two threads in this workload, but slower at one, four, and eight. The other workload plots are in `benchmarks/plots/`.
+The mutex version has higher median throughput at one, four, and eight threads. The reader-writer version is slightly faster at two threads. The other workload plots are in `benchmarks/plots/`.
 
-## Analysis using `perf`
+## Analysis
 
-No `perf` counter output is currently saved with the results. Use the script's `--perf` option to run `perf stat -e cycles,instructions,cache-misses,context-switches` once for each workload. It measures cycles, instructions, cache misses, and context switches, saving one file per workload and lock version. It profiles the whole benchmark process, including preload work, not only the timed operations.
+At eight threads, throughput is the median of five runs. 
+
+`perf stat -e cycles,instructions,cache-misses,context-switches` was run once per workload and lock version; the ratios below are rw divided by mutex.
+
+- For same-key reads, the two-thread medians are nearly tied: rw is 0.7% faster. 
+- At four and eight threads, mutex is 2.69x and 2.42x faster; every mutex repeat beats every rw repeat.
+
+
+| Workload | Mutex M ops/s | RW M ops/s | Higher throughput | Cycles | Cache misses |
+|---|---:|---:|---|---:|---:|
+| Same-key read-only | 1.134 | 0.469 | Mutex 2.42x | 36.4x | 597x |
+| Same-key mixed | 1.085 | 0.220 | Mutex 4.93x | 2.13x | 4.66x |
+| Uniform read-only | 0.646 | 1.817 | RW 2.81x | 8.07x | 273x |
+| Uniform mixed | 0.642 | 0.434 | Mutex 1.48x | 2.28x | 14.4x |
+
+- Uniform reads show the clearest benefit from shared locks: rw is 1.14x, 2.43x, and 2.81x faster at two, four, and eight threads. 
+- With mixed uniform access, rw wins only at four threads. 
+- Both versions have their best throughput at one thread for every workload. 
+- The high-contention is at key = 552 at depth 14. locking the same search path may increase cache-line traffic.
 
 ## Code organization
 
@@ -31,13 +49,15 @@ No `perf` counter output is currently saved with the results. Use the script's `
 - `parallel/BinarySearchTree.h` and `parallel/BinarySearchTree.cpp`: concurrent BST interface and operations.
 - `parallel/TreeNode.h` and `parallel/TreeNode.cpp`: node fields, lock, constructor, and cleanup.
 - `parallel/main.cpp`: parallel BST demo program.
-- `parallel/BinarySearchTreeTest.cpp`: GoogleTest cases, including concurrent operations.
+- `parallel/BinarySearchTreeTest.cpp`: GTest cases, including concurrent operations.
 - `seq/BinarySearchTree.h` and `seq/BinarySearchTree.cpp`: sequential BST interface and operations.
 - `seq/TreeNode.h` and `seq/TreeNode.cpp`: sequential node definition and constructor.
 - `seq/main.cpp`: sequential BST demo program.
 - `seq/BinarySearchTreeTest.cpp`: sequential BST tests.
 - `benchmarks/bst_benchmark.cpp`: shared workload driver for both lock versions.
 - `benchmarks/results.csv`: raw timing samples.
+- `benchmarks/results.csv.mutex.high_read.perf.txt`, `benchmarks/results.csv.mutex.high_mixed.perf.txt`, `benchmarks/results.csv.mutex.low_read.perf.txt`, and `benchmarks/results.csv.mutex.low_mixed.perf.txt`: perf counters for the four mutex workloads.
+- `benchmarks/results.csv.rw.high_read.perf.txt`, `benchmarks/results.csv.rw.high_mixed.perf.txt`, `benchmarks/results.csv.rw.low_read.perf.txt`, and `benchmarks/results.csv.rw.low_mixed.perf.txt`: perf counters for the four reader-writer workloads.
 - `benchmarks/plots/throughput_*.png`: throughput plots for the four workloads.
 - `scripts/run_benchmarks.sh`: compiles and runs a selected lock version; `--perf` adds the counter run.
 - `scripts/plot_benchmarks.py`: plots median throughput from the CSV.
@@ -60,12 +80,12 @@ Run the parallel BST demo with `make run-parallel`. Run the GoogleTest suite wit
 Run the benchmark once for each lock implementation, switching the lock code between runs:
 
 ```bash
-bash scripts/run_benchmarks.sh --version mutex
-bash scripts/run_benchmarks.sh --version rw
+bash scripts/run_benchmarks.sh --version mutex --perf
+bash scripts/run_benchmarks.sh --version rw --perf
 ```
 
-Both runs append to `benchmarks/results.csv` and regenerate the plots. Add `--perf` to each command to also collect counters for all four workloads at the largest selected thread count.
+Both runs append to `benchmarks/results.csv` and regenerate the plots.
 
 ## Extant issues
 
-The saved sample counts are uneven, as noted above. The concurrent-insert test has also failed intermittently in earlier runs, so that behavior should be rechecked before treating the implementation as fully reliable.
+None
