@@ -1,4 +1,6 @@
 #include "./BinarySearchTree.h"
+#include <algorithm>
+#include <queue>
 
 using namespace std;
 
@@ -108,86 +110,115 @@ bool BinarySearchTree<T, U>::put(T key, U value) {
 }
 
 template<typename T, typename U>
-void BinarySearchTree<T, U>::rangeUtility(TreeNode<T, U>* currentNode,
-     T startKey, T endKey, vector<pair<T, U>>& result) {
-    treeLock.lock();
-    if (currentNode == NULL) {
-        treeLock.unlock();
-        return;
-    }
-    currentNode->nodeLock.lock();
-    treeLock.unlock();
-
-    if (currentNode->key >= startKey && currentNode->key <= endKey) {
-        rangeUtility(currentNode->leftChild, startKey, endKey, result);
-        result.push_back(make_pair(currentNode->key, currentNode->value));
-        rangeUtility(currentNode->rightChild, startKey, endKey, result);
-    } else if (currentNode->key < startKey) {
-        rangeUtility(currentNode->rightChild, startKey, endKey, result);
-    } else {
-        rangeUtility(currentNode->leftChild, startKey, endKey, result);
-    }
-    currentNode->nodeLock.unlock();
-}
-
-template<typename T, typename U>
 vector<pair<T, U>> BinarySearchTree<T, U>::range(T startKey, T endKey) {
     vector<pair<T, U>> result;
-    rangeUtility(root, startKey, endKey, result);
+    if (endKey < startKey) {
+        return result;
+    }
+
+    {
+        queue<TreeNode<T, U>*> pending;
+        vector<unique_lock<mutex>> locks;
+
+        unique_lock<mutex> rootLock(treeLock);
+        if (root == NULL) {
+            return result;
+        }
+
+        locks.emplace_back(root->nodeLock);
+        pending.push(root);
+        rootLock.unlock();
+
+        while (!pending.empty()) {
+            TreeNode<T, U>* node = pending.front();
+            pending.pop();
+
+            if (startKey <= node->key && node->key <= endKey) {
+                result.emplace_back(node->key, node->value);
+            }
+
+            // Lock each child while its parent still protects the pointer.
+            if (startKey < node->key && node->leftChild != NULL) {
+                locks.emplace_back(node->leftChild->nodeLock);
+                pending.push(node->leftChild);
+            }
+
+            if (node->key < endKey && node->rightChild != NULL) {
+                locks.emplace_back(node->rightChild->nodeLock);
+                pending.push(node->rightChild);
+            }
+        }
+    } // All node locks are released here.
+
+    sort(result.begin(), result.end(),
+              [](const pair<T, U>& a, const pair<T, U>& b) {
+                  return a.first < b.first;
+              });
     return result;
 }
 
 template<typename T, typename U>
-bool BinarySearchTree<T, U>::delUtility(TreeNode<T, U>*& node, T key) {
+bool BinarySearchTree<T, U>::del(T key) {
     treeLock.lock();
-    if (root == NULL) {
+    TreeNode<T, U>* currentNode = root;
+    if (currentNode == NULL) {
         treeLock.unlock();
         return false;
     }
 
-    node->nodeLock.lock();
-    treeLock.unlock();
+    TreeNode<T, U>* previous = NULL;
+    currentNode->nodeLock.lock();
 
-    if (node == NULL) {
-        node->nodeLock.unlock();
-        return false;
-    }
+    while (true) {
+        // At the root, treeLock protects the incoming pointer.
+        auto& parentLock = (previous == NULL) ? treeLock : previous->nodeLock;
 
-    TreeNode<T, U>* currentNode = node;
-    while (currentNode != NULL) {
         if (key < currentNode->key && currentNode->leftChild != NULL) {
             TreeNode<T, U>* child = currentNode->leftChild;
             child->nodeLock.lock();
-            currentNode->nodeLock.unlock();
+            parentLock.unlock();
+            previous = currentNode;
             currentNode = child;
             continue;
         }
+
         if (key > currentNode->key && currentNode->rightChild != NULL) {
             TreeNode<T, U>* child = currentNode->rightChild;
             child->nodeLock.lock();
-            currentNode->nodeLock.unlock();
+            parentLock.unlock();
+            previous = currentNode;
             currentNode = child;
             continue;
         }
 
         if (key != currentNode->key) {
             currentNode->nodeLock.unlock();
+            parentLock.unlock();
             return false;
         }
 
-        if (currentNode->leftChild == NULL && currentNode->rightChild == NULL) {
+        // Zero or one child. For a leaf, successor is NULL.
+        if (currentNode->leftChild == NULL || currentNode->rightChild == NULL) {
+            TreeNode<T, U>* successor = currentNode->rightChild
+                ? currentNode->rightChild
+                : currentNode->leftChild;
+
+            if (previous == NULL) {
+                root = successor;
+            } else if (previous->leftChild == currentNode) {
+                previous->leftChild = successor;
+            } else {
+                previous->rightChild = successor;
+            }
+
             currentNode->nodeLock.unlock();
             delete currentNode;
+            parentLock.unlock();
             return true;
         }
 
-        if (currentNode->leftChild == NULL || currentNode->rightChild == NULL) {
-            TreeNode<T, U>* successor = currentNode->rightChild ? currentNode->rightChild : currentNode->leftChild;
-            currentNode = successor;
-            currentNode->nodeLock.unlock();
-            delete currentNode;
-            return true;
-        }
+        // Two children. Keep currentNode locked while replacing its key and value.
+        parentLock.unlock();
 
         TreeNode<T, U>* parent = currentNode;
         TreeNode<T, U>* successor = currentNode->rightChild;
@@ -207,7 +238,6 @@ bool BinarySearchTree<T, U>::delUtility(TreeNode<T, U>*& node, T key) {
         currentNode->key = successor->key;
         currentNode->value = successor->value;
 
-        // The successor has no left child. Its right child takes its place.
         if (parent == currentNode) {
             parent->rightChild = successor->rightChild;
         } else {
@@ -223,9 +253,4 @@ bool BinarySearchTree<T, U>::delUtility(TreeNode<T, U>*& node, T key) {
         currentNode->nodeLock.unlock();
         return true;
     }
-}
-
-template<typename T, typename U>
-bool BinarySearchTree<T, U>::del(T key) {
-    return delUtility(root, key);
 }

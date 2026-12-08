@@ -10,7 +10,6 @@ class BinarySearchTree {
     mutex treeLock;
 
     void rangeUtility(TreeNode<T, U>* currentKey, T startKey, T endKey, vector<pair<T, U>>& result);
-    bool delUtility(TreeNode<T, U>*& node, T key);
     public:
         BinarySearchTree();
 
