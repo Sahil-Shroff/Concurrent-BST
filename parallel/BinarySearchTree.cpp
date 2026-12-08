@@ -118,9 +118,9 @@ vector<pair<T, U>> BinarySearchTree<T, U>::range(T startKey, T endKey) {
 
     {
         queue<TreeNode<T, U>*> pending;
-        vector<lock<mutex>> locks;
+        vector<unique_lock<mutex>> locks;
 
-        lock<mutex> rootLock(treeLock);
+        unique_lock<mutex> rootLock(treeLock);
         if (root == NULL) {
             return result;
         }
