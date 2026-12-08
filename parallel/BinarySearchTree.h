@@ -16,7 +16,7 @@ class BinarySearchTree {
 
         TreeNode<T, U>* root = NULL;
 
-        TreeNode<T, U>* get(T key);
+        bool get(T key, U& result);
         bool put(T key, U value);
         vector<pair<T, U>> range(T startKey, T endKey);
         bool del(T key);
