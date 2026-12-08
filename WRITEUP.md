@@ -20,11 +20,11 @@ The reader-writer version is faster at two threads in this workload, but slower 
 
 ## Analysis using `perf`
 
-No `perf` counter output is saved with the results. The script's optional command is `perf stat -e cycles,instructions,cache-misses,context-switches`. It measures cycles, instructions, cache misses, and context switches. It profiles the whole benchmark process, including preload work, so it does not measure only the timed operations.
+No `perf` counter output is currently saved with the results. Use the script's `--perf` option to run `perf stat -e cycles,instructions,cache-misses,context-switches` once for each workload. It measures cycles, instructions, cache misses, and context switches, saving one file per workload and lock version. It profiles the whole benchmark process, including preload work, not only the timed operations.
 
 ## Code organization
 
-`parallel/` contains the concurrent BST and is the main focus here. `seq/` contains the sequential version. `benchmarks/` contains the common driver, CSV results, and plots. `scripts/` runs the benchmark and creates the plots. The Makefile builds and runs the BST programs and GoogleTest suite.
+`parallel/` contains the concurrent BST and is the main focus here. `seq/` contains the sequential version. `benchmarks/` contains the common driver, CSV results, and plots. `scripts/` runs the benchmark and creates the plots. The Makefile builds and runs the BST programs and GTests.
 
 ## Files
 
@@ -55,7 +55,7 @@ make build-parallel
 
 ## Execution
 
-Run the parallel BST demo with `make run-parallel`. Run the GoogleTest suite with `make test GTEST_ROOT="$HOME/.local/gtest"`, adjusting the path to your GoogleTest install prefix if needed.
+Run the parallel BST demo with `make run-parallel`. Run the GoogleTest suite with `make test GTEST_ROOT="$HOME/.local/gtest"`
 
 Run the benchmark once for each lock implementation, switching the lock code between runs:
 
@@ -64,7 +64,7 @@ bash scripts/run_benchmarks.sh --version mutex
 bash scripts/run_benchmarks.sh --version rw
 ```
 
-Both runs append to `benchmarks/results.csv` and regenerate the plots.
+Both runs append to `benchmarks/results.csv` and regenerate the plots. Add `--perf` to each command to also collect counters for all four workloads at the largest selected thread count.
 
 ## Extant issues
 

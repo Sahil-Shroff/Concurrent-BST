@@ -19,12 +19,12 @@ Options:
   --repeats N       samples per configuration (default: 5)
   --tree-size N     preloaded keys (default: 4096)
   --seed N          shared preload/workload seed (default: 4313)
-  --perf            also run perf stat on high_read at the largest thread count
+    --perf            run perf stat once for each workload at the largest thread count
   --help            show this message
 
-The optional perf run writes counters to FILE.<version>.perf.txt. It counts the whole
-benchmark process, including preload/setup, while reported throughput times only worker
-operations. Python 3 and matplotlib are needed to generate plots.
+The four perf runs write counters to FILE.<version>.<workload>.perf.txt. They count the
+whole benchmark process, including preload/setup, while reported throughput times only
+worker operations. Python 3 and matplotlib are needed to generate plots.
 EOF
 }
 
@@ -98,23 +98,34 @@ compiler="${CXX:-g++}"
 "$compiler" -std=c++17 -O3 -DNDEBUG -pthread -I"$source_dir" \
     "$repo_root/benchmarks/bst_benchmark.cpp" -o "$build_dir/bst-benchmark"
 
-"$build_dir/bst-benchmark" \
-    "$version" "$csv_file" "$threads" "$operations" \
-    "$repeats" "$tree_size" "$seed"
+for workload in high_read high_mixed low_read low_mixed; do
+    "$build_dir/bst-benchmark" \
+        "$version" "$csv_file" "$threads" "$operations" \
+        "$repeats" "$tree_size" "$seed" "$workload"
+done
 
 if (( run_perf )); then
     if ! command -v perf >/dev/null 2>&1; then
         echo "--perf requested but perf is not installed" >&2
         exit 2
     fi
-    perf_threads="${threads##*,}"
-    perf_output="$csv_file.$version.perf.txt"
-    perf stat -e cycles,instructions,cache-misses,context-switches \
-        -o "$perf_output" \
-        "$build_dir/bst-benchmark" \
-        "$version" /dev/null "$perf_threads" "$operations" \
-        1 "$tree_size" "$seed" high_read
-    echo "perf counters written to $perf_output"
+    perf_threads=1
+    IFS=',' read -r -a thread_list <<< "$threads"
+    for count in "${thread_list[@]}"; do
+        if (( count > perf_threads )); then
+            perf_threads=$count
+        fi
+    done
+
+    for workload in high_read high_mixed low_read low_mixed; do
+        perf_output="$csv_file.$version.$workload.perf.txt"
+        perf stat -e cycles,instructions,cache-misses,context-switches \
+            -o "$perf_output" \
+            "$build_dir/bst-benchmark" \
+            "$version" /dev/null "$perf_threads" "$operations" \
+            1 "$tree_size" "$seed" "$workload"
+        echo "perf counters written to $perf_output"
+    done
 fi
 
 python3 "$repo_root/scripts/plot_benchmarks.py" --input "$csv_file" --output-dir "$plot_dir"

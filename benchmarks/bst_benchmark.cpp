@@ -193,10 +193,23 @@ void runSample(const std::string& version, const std::string& csvPath,
 
 } // namespace
 
-// Read settings, run the benchmark matrix, and append samples to CSV.
+// Run one workload across the requested thread counts and repeats.
 int main(int argc, char** argv) {
-    if (argc < 8 || argc > 9) {
-        std::cerr << "Usage: bst-benchmark VERSION CSV THREADS OPS REPEATS TREE_SIZE SEED [WORKLOAD]\n";
+    if (argc != 9) {
+        std::cerr << "Usage: bst-benchmark VERSION CSV THREADS OPS REPEATS TREE_SIZE SEED WORKLOAD\n";
+        return 2;
+    }
+
+    const std::string workloadName = argv[8];
+    const Workload* selectedWorkload = nullptr;
+    for (const Workload& workload : workloads) {
+        if (workloadName == workload.name) {
+            selectedWorkload = &workload;
+            break;
+        }
+    }
+    if (selectedWorkload == nullptr) {
+        std::cerr << "Unknown workload: " << workloadName << '\n';
         return 2;
     }
 
@@ -207,18 +220,12 @@ int main(int argc, char** argv) {
     const int repeats = std::stoi(argv[5]);
     const int treeSize = std::stoi(argv[6]);
     const std::uint64_t seed = std::stoull(argv[7]);
-    const std::string onlyWorkload = argc == 9 ? argv[8] : "";
 
     writeCsvHeader(csvPath);
-    for (const Workload& workload : workloads) {
-        if (!onlyWorkload.empty() && onlyWorkload != workload.name) {
-            continue;
-        }
-        for (int threadCount : threadCounts) {
-            for (int repeat = 1; repeat <= repeats; ++repeat) {
-                runSample(version, csvPath, workload, threadCount, repeat,
-                          operationCount, treeSize, seed);
-            }
+    for (int threadCount : threadCounts) {
+        for (int repeat = 1; repeat <= repeats; ++repeat) {
+            runSample(version, csvPath, *selectedWorkload, threadCount, repeat,
+                      operationCount, treeSize, seed);
         }
     }
     return 0;
