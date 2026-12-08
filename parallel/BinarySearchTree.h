@@ -1,7 +1,7 @@
 #pragma once
 
 #include "./TreeNode.h"
-#include <mutex>
+#include <shared_mutex>
 #include <utility>
 #include <vector>
 
@@ -9,7 +9,7 @@ using namespace std;
 
 template<typename T, typename U>
 class BinarySearchTree {
-    mutex treeLock;
+    shared_mutex treeLock;
 
     void rangeUtility(TreeNode<T, U>* currentKey, T startKey, T endKey,
                       vector<pair<T, U>>& result);

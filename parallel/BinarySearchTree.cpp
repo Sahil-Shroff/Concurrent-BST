@@ -11,38 +11,38 @@ BinarySearchTree<T, U>::BinarySearchTree() {
 
 template<typename T, typename U>
 bool BinarySearchTree<T, U>::get(T key, U& result) {
-    treeLock.lock();
+    treeLock.shared_lock();
     if (root == NULL) {
-        treeLock.unlock();
+        treeLock.shared_unlock();
         result = U();
         return false;
     }
 
     TreeNode<T, U>* currentNode = root;
-    currentNode->nodeLock.lock();
-    treeLock.unlock();
+    currentNode->nodeLock.shared_lock();
+    treeLock.shared_unlock();
 
     while (currentNode != NULL) {
         if (key == currentNode->key) {
             result = currentNode->value;
-            currentNode->nodeLock.unlock();
+            currentNode->nodeLock.shared_unlock();
             return true;
         } else if (key < currentNode->key && currentNode->leftChild != NULL) {
             TreeNode<T, U>* child = currentNode->leftChild;
             TreeNode<T, U>* parent = currentNode;
             // lock child first
-            child->nodeLock.lock();
+            child->nodeLock.shared_lock();
             currentNode = currentNode->leftChild;
-            parent->nodeLock.unlock();
+            parent->nodeLock.shared_unlock();
         } else if (key > currentNode->key && currentNode->rightChild != NULL) {
             TreeNode<T, U>* child = currentNode->rightChild;
             TreeNode<T, U>* parent = currentNode;
             // lock child first
-            child->nodeLock.lock();
+            child->nodeLock.shared_lock();
             currentNode = currentNode->rightChild;
-            parent->nodeLock.unlock();
+            parent->nodeLock.shared_unlock();
         } else {
-            currentNode->nodeLock.unlock();
+            currentNode->nodeLock.shared_unlock();
             result = U();
             return false;
         }
@@ -118,9 +118,9 @@ vector<pair<T, U>> BinarySearchTree<T, U>::range(T startKey, T endKey) {
 
     {
         queue<TreeNode<T, U>*> pending;
-        vector<unique_lock<mutex>> locks;
+        vector<shared_lock<mutex>> locks;
 
-        unique_lock<mutex> rootLock(treeLock);
+        shared_lock<mutex> rootLock(treeLock);
         if (root == NULL) {
             return result;
         }
