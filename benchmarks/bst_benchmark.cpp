@@ -3,34 +3,17 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstdint>
 #include <fstream>
-#include <iomanip>
 #include <iostream>
-#include <limits>
-#include <mutex>
 #include <random>
-#include <stdexcept>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
 
 namespace {
-
-using Clock = std::chrono::steady_clock;
-
-struct Options {
-    std::string version;
-    std::string csvPath;
-    std::string onlyWorkload;
-    std::vector<int> threadCounts{1, 2, 4, 8};
-    std::uint64_t operations = 1000000;
-    std::uint64_t seed = 4313;
-    int repeats = 5;
-    int treeSize = 4096;
-};
 
 struct Operation {
     int key;
@@ -40,307 +23,203 @@ struct Operation {
 
 struct Workload {
     const char* name;
-    bool highContention;
+    bool hotKey;
     bool mixed;
+    int seedOffset;
 };
 
-struct Timing {
-    Clock::time_point start;
-    Clock::time_point finish;
+const Workload workloads[] = {
+    {"high_read", true, false, 1},
+    {"high_mixed", true, true, 2},
+    {"low_read", false, false, 3},
+    {"low_mixed", false, true, 4},
 };
 
-const std::vector<Workload> workloads = {
-    {"high_read", true, false},
-    {"high_mixed", true, true},
-    {"low_read", false, false},
-    {"low_mixed", false, true},
-};
-
-std::vector<int> parseThreads(const std::string& value) {
-    std::vector<int> result;
-    std::size_t begin = 0;
-    while (begin < value.size()) {
-        const std::size_t end = value.find(',', begin);
-        const std::string part = value.substr(begin, end - begin);
-        const int count = std::stoi(part);
-        if (count < 1) {
-            throw std::invalid_argument("thread counts must be positive");
-        }
-        result.push_back(count);
-        if (end == std::string::npos) {
-            break;
-        }
-        begin = end + 1;
+// Turn a comma-separated list such as "1,2,4,8" into thread counts.
+std::vector<int> parseThreads(const std::string& text) {
+    std::vector<int> threads;
+    std::stringstream input(text);
+    std::string part;
+    while (std::getline(input, part, ',')) {
+        threads.push_back(std::stoi(part));
     }
-    if (result.empty()) {
-        throw std::invalid_argument("at least one thread count is required");
-    }
-    return result;
+    return threads;
 }
 
-Options parseOptions(int argc, char** argv) {
-    Options options;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        if (arg == "--help") {
-            std::cout << "Usage: bst-benchmark --version LABEL --csv FILE [options]\n"
-                         "  --threads 1,2,4,8\n"
-                         "  --operations N   total operations per sample (default 1000000)\n"
-                         "  --repeats N      samples per configuration (default 5)\n"
-                         "  --tree-size N    preloaded keys (default 4096)\n"
-                         "  --seed N         shared preload/workload seed (default 4313)\n"
-                         "  --workload NAME  run only one workload\n";
-            std::exit(0);
-        }
-        if (i + 1 >= argc) {
-            throw std::invalid_argument("missing value for " + arg);
-        }
-        const std::string value = argv[++i];
-        if (arg == "--version") {
-            options.version = value;
-        } else if (arg == "--csv") {
-            options.csvPath = value;
-        } else if (arg == "--threads") {
-            options.threadCounts = parseThreads(value);
-        } else if (arg == "--operations") {
-            options.operations = std::stoull(value);
-        } else if (arg == "--repeats") {
-            options.repeats = std::stoi(value);
-        } else if (arg == "--tree-size") {
-            options.treeSize = std::stoi(value);
-        } else if (arg == "--seed") {
-            options.seed = std::stoull(value);
-        } else if (arg == "--workload") {
-            options.onlyWorkload = value;
-        } else {
-            throw std::invalid_argument("unknown option: " + arg);
-        }
-    }
-
-    if (options.version.empty() || options.csvPath.empty()) {
-        throw std::invalid_argument("--version and --csv are required");
-    }
-    if (options.operations == 0 || options.repeats < 1 || options.treeSize < 2) {
-        throw std::invalid_argument("operations/repeats must be positive and tree-size must be at least 2");
-    }
-    for (const int count : options.threadCounts) {
-        if (options.operations < static_cast<std::uint64_t>(count)) {
-            throw std::invalid_argument("operations must be at least the largest thread count");
-        }
-    }
-    if (!options.onlyWorkload.empty() &&
-        std::none_of(workloads.begin(), workloads.end(), [&](const Workload& workload) {
-            return options.onlyWorkload == workload.name;
-        })) {
-        throw std::invalid_argument("unknown workload: " + options.onlyWorkload);
-    }
-    return options;
-}
-
+// Collect each key with its depth so the hot key can be chosen from the middle.
 void collectDepths(TreeNode<int, int>* node, int depth,
-                   std::vector<std::pair<int, int>>& depths) {
+                   std::vector<std::pair<int, int>>& nodes) {
     if (node == nullptr) {
         return;
     }
-    depths.emplace_back(depth, node->key);
-    collectDepths(node->leftChild, depth + 1, depths);
-    collectDepths(node->rightChild, depth + 1, depths);
+    nodes.emplace_back(depth, node->key);
+    collectDepths(node->leftChild, depth + 1, nodes);
+    collectDepths(node->rightChild, depth + 1, nodes);
 }
 
-std::pair<int, int> chooseHotKey(TreeNode<int, int>* root) {
-    std::vector<std::pair<int, int>> depths;
-    collectDepths(root, 0, depths);
-    std::sort(depths.begin(), depths.end());
-    return depths[depths.size() / 2];
+// Pick an existing key near the middle of the tree's depth distribution.
+std::pair<int, int> findHotKey(TreeNode<int, int>* root) {
+    std::vector<std::pair<int, int>> nodes;
+    collectDepths(root, 0, nodes);
+    std::sort(nodes.begin(), nodes.end());
+    return nodes[nodes.size() / 2];
 }
 
-std::uint64_t mixedSeed(std::uint64_t seed, std::uint64_t value) {
-    value += 0x9e3779b97f4a7c15ULL;
-    value = (value ^ (value >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    value = (value ^ (value >> 27)) * 0x94d049bb133111ebULL;
-    value ^= value >> 31;
-    return seed ^ value;
-}
-
-std::vector<Operation> makeOperations(const Workload& workload, int workerIndex,
-                                      int threadCount, std::uint64_t firstOperation,
-                                      std::uint64_t count, int treeSize, int hotKey,
-                                      int repeat, std::uint64_t seed) {
-    const std::uint64_t workloadIndex = static_cast<std::uint64_t>(
-        std::find_if(workloads.begin(), workloads.end(), [&](const Workload& candidate) {
-            return candidate.name == std::string(workload.name);
-        }) - workloads.begin());
-    std::uint64_t randomSeed = mixedSeed(seed, workloadIndex + 1);
-    randomSeed = mixedSeed(randomSeed, static_cast<std::uint64_t>(threadCount));
-    randomSeed = mixedSeed(randomSeed, static_cast<std::uint64_t>(repeat + 1));
-    randomSeed = mixedSeed(randomSeed, static_cast<std::uint64_t>(workerIndex + 1));
+// Build one worker's operations before timing starts.
+std::vector<Operation> makeOperations(const Workload& workload, int worker,
+                                      int threadCount, int repeat,
+                                      std::uint64_t firstOperation,
+                                      std::uint64_t count, int treeSize,
+                                      int hotKey, std::uint64_t seed) {
+    const std::uint64_t randomSeed = seed + workload.seedOffset * 100000ULL +
+        static_cast<std::uint64_t>(repeat * 100 + worker * 10 + threadCount);
     std::mt19937_64 random(randomSeed);
-    std::uniform_int_distribution<int> keyDistribution(0, treeSize - 1);
+    std::uniform_int_distribution<int> pickKey(0, treeSize - 1);
 
     std::vector<Operation> operations;
     operations.reserve(static_cast<std::size_t>(count));
     for (std::uint64_t offset = 0; offset < count; ++offset) {
-        const std::uint64_t globalIndex = firstOperation + offset;
-        const int key = workload.highContention ? hotKey : keyDistribution(random);
-        const bool write = workload.mixed && globalIndex % 10 == 9;
-        const int value = static_cast<int>(globalIndex % static_cast<std::uint64_t>(
-            std::numeric_limits<int>::max()));
+        const std::uint64_t index = firstOperation + offset;
+        const int key = workload.hotKey ? hotKey : pickKey(random);
+        const bool write = workload.mixed && index % 10 == 9;
+        const int value = static_cast<int>(index % 1000000000ULL);
         operations.push_back({key, value, write});
     }
     return operations;
 }
 
-void writeHeaderIfNeeded(const std::string& csvPath) {
-    std::ifstream existing(csvPath);
-    const bool empty = !existing.good() || existing.peek() == std::ifstream::traits_type::eof();
-    existing.close();
+// Add the CSV column names if the output file is new or empty.
+void writeCsvHeader(const std::string& path) {
+    std::ifstream input(path);
+    const bool empty = !input || input.peek() == std::ifstream::traits_type::eof();
+    input.close();
     if (empty) {
-        std::ofstream output(csvPath, std::ios::app);
-        if (!output) {
-            throw std::runtime_error("cannot open CSV output: " + csvPath);
-        }
+        std::ofstream output(path, std::ios::app);
         output << "version,workload,threads,repeat,operations,seconds,throughput,tree_size,hot_key,hot_depth,errors,checksum,seed\n";
     }
 }
 
-void runSample(const Options& options, const Workload& workload,
-               int threadCount, int repeat, std::ofstream& csv) {
+// Preload one tree, release the workers together, and record a single sample.
+void runSample(const std::string& version, const std::string& csvPath,
+               const Workload& workload, int threadCount, int repeat,
+               std::uint64_t operationCount, int treeSize, std::uint64_t seed) {
     BinarySearchTree<int, int> tree;
-    std::vector<int> keys(static_cast<std::size_t>(options.treeSize));
-    for (int key = 0; key < options.treeSize; ++key) {
+    std::vector<int> keys(static_cast<std::size_t>(treeSize));
+    for (int key = 0; key < treeSize; ++key) {
         keys[static_cast<std::size_t>(key)] = key;
     }
-    std::mt19937_64 preloadRandom(options.seed);
+    std::mt19937_64 preloadRandom(seed);
     std::shuffle(keys.begin(), keys.end(), preloadRandom);
-    for (const int key : keys) {
-        if (!tree.put(key, key)) {
-            throw std::runtime_error("failed to preload key " + std::to_string(key));
-        }
+    for (int key : keys) {
+        tree.put(key, key);
     }
 
-    const std::pair<int, int> hot = chooseHotKey(tree.root);
+    const std::pair<int, int> hot = findHotKey(tree.root);
     std::vector<std::vector<Operation>> operations(static_cast<std::size_t>(threadCount));
     std::uint64_t firstOperation = 0;
-    const std::uint64_t baseCount = options.operations / static_cast<std::uint64_t>(threadCount);
-    const std::uint64_t remainder = options.operations % static_cast<std::uint64_t>(threadCount);
-    for (int workerIndex = 0; workerIndex < threadCount; ++workerIndex) {
-        const std::uint64_t count = baseCount +
-            (static_cast<std::uint64_t>(workerIndex) < remainder ? 1 : 0);
-        operations[static_cast<std::size_t>(workerIndex)] = makeOperations(
-            workload, workerIndex, threadCount, firstOperation, count,
-            options.treeSize, hot.second, repeat, options.seed);
+    const std::uint64_t baseCount = operationCount / static_cast<std::uint64_t>(threadCount);
+    const std::uint64_t extra = operationCount % static_cast<std::uint64_t>(threadCount);
+    for (int worker = 0; worker < threadCount; ++worker) {
+        const std::uint64_t count = baseCount + (worker < static_cast<int>(extra) ? 1 : 0);
+        operations[static_cast<std::size_t>(worker)] = makeOperations(
+            workload, worker, threadCount, repeat, firstOperation, count,
+            treeSize, hot.second, seed);
         firstOperation += count;
     }
 
-    std::mutex gateMutex;
-    std::condition_variable gateCondition;
-    int readyWorkers = 0;
-    bool startWorkers = false;
+    std::atomic<int> ready{0};
+    std::atomic<bool> start{false};
     std::atomic<std::uint64_t> errors{0};
-    std::vector<Timing> timings(static_cast<std::size_t>(threadCount));
     std::vector<std::uint64_t> checksums(static_cast<std::size_t>(threadCount), 0);
+    std::vector<std::chrono::steady_clock::time_point> starts(static_cast<std::size_t>(threadCount));
+    std::vector<std::chrono::steady_clock::time_point> finishes(static_cast<std::size_t>(threadCount));
     std::vector<std::thread> workers;
-    workers.reserve(static_cast<std::size_t>(threadCount));
 
-    for (int workerIndex = 0; workerIndex < threadCount; ++workerIndex) {
-        workers.emplace_back([&, workerIndex]() {
-            {
-                std::unique_lock<std::mutex> lock(gateMutex);
-                ++readyWorkers;
-                gateCondition.notify_all();
-                gateCondition.wait(lock, [&]() { return startWorkers; });
+    for (int worker = 0; worker < threadCount; ++worker) {
+        workers.emplace_back([&, worker]() {
+            ready.fetch_add(1);
+            while (!start.load()) {
+                std::this_thread::yield();
             }
 
-            Timing& timing = timings[static_cast<std::size_t>(workerIndex)];
-            timing.start = Clock::now();
+            starts[static_cast<std::size_t>(worker)] = std::chrono::steady_clock::now();
             std::uint64_t checksum = 0;
-            for (const Operation& operation : operations[static_cast<std::size_t>(workerIndex)]) {
+            for (const Operation& operation : operations[static_cast<std::size_t>(worker)]) {
                 if (operation.write) {
                     if (!tree.put(operation.key, operation.value)) {
-                        errors.fetch_add(1, std::memory_order_relaxed);
+                        ++errors;
                     }
-                    checksum += static_cast<std::uint64_t>(operation.key) +
-                                static_cast<std::uint64_t>(operation.value);
+                    checksum += static_cast<std::uint64_t>(operation.value);
                 } else {
                     int value = -1;
                     if (!tree.get(operation.key, value)) {
-                        errors.fetch_add(1, std::memory_order_relaxed);
+                        ++errors;
                     } else {
-                        checksum += static_cast<std::uint64_t>(operation.key) +
-                                    static_cast<std::uint64_t>(value);
+                        checksum += static_cast<std::uint64_t>(value);
                     }
                 }
             }
-            timing.finish = Clock::now();
-            checksums[static_cast<std::size_t>(workerIndex)] = checksum;
+            checksums[static_cast<std::size_t>(worker)] = checksum;
+            finishes[static_cast<std::size_t>(worker)] = std::chrono::steady_clock::now();
         });
     }
 
-    {
-        std::unique_lock<std::mutex> lock(gateMutex);
-        gateCondition.wait(lock, [&]() { return readyWorkers == threadCount; });
-        startWorkers = true;
+    while (ready.load() != threadCount) {
+        std::this_thread::yield();
     }
-    gateCondition.notify_all();
-
+    start.store(true);
     for (std::thread& worker : workers) {
         worker.join();
     }
 
-    Clock::time_point firstStart = timings.front().start;
-    Clock::time_point lastFinish = timings.front().finish;
-    for (const Timing& timing : timings) {
-        firstStart = std::min(firstStart, timing.start);
-        lastFinish = std::max(lastFinish, timing.finish);
-    }
+    const auto firstStart = *std::min_element(starts.begin(), starts.end());
+    const auto lastFinish = *std::max_element(finishes.begin(), finishes.end());
     const double seconds = std::chrono::duration<double>(lastFinish - firstStart).count();
-    const double throughput = static_cast<double>(options.operations) / seconds;
+    const double throughput = static_cast<double>(operationCount) / seconds;
     std::uint64_t checksum = 0;
-    for (const std::uint64_t workerChecksum : checksums) {
-        checksum += workerChecksum;
+    for (std::uint64_t value : checksums) {
+        checksum += value;
     }
-    const std::uint64_t errorCount = errors.load(std::memory_order_relaxed);
 
-    csv << options.version << ',' << workload.name << ',' << threadCount << ',' << repeat << ','
-        << options.operations << ',' << std::setprecision(17) << seconds << ',' << throughput << ','
-        << options.treeSize << ',' << hot.second << ',' << hot.first << ',' << errorCount << ','
-        << checksum << ',' << options.seed << '\n';
-    csv.flush();
-
-    std::cout << options.version << ' ' << workload.name << " threads=" << threadCount
-              << " repeat=" << repeat << " ops=" << options.operations
-              << " seconds=" << seconds << " throughput=" << throughput
-              << " hot_key=" << hot.second << " hot_depth=" << hot.first
-              << " errors=" << errorCount << '\n';
-    if (errorCount != 0) {
-        throw std::runtime_error("operation failures occurred; sample was recorded with errors");
-    }
+    std::ofstream output(csvPath, std::ios::app);
+    output << version << ',' << workload.name << ',' << threadCount << ',' << repeat << ','
+           << operationCount << ',' << seconds << ',' << throughput << ',' << treeSize << ','
+           << hot.second << ',' << hot.first << ',' << errors.load() << ',' << checksum << ','
+           << seed << '\n';
+    std::cout << version << ' ' << workload.name << " threads=" << threadCount
+              << " repeat=" << repeat << " throughput=" << throughput
+              << " errors=" << errors.load() << '\n';
 }
 
 } // namespace
 
+// Read settings, run the benchmark matrix, and append samples to CSV.
 int main(int argc, char** argv) {
-    try {
-        const Options options = parseOptions(argc, argv);
-        writeHeaderIfNeeded(options.csvPath);
-        std::ofstream csv(options.csvPath, std::ios::app);
-        if (!csv) {
-            throw std::runtime_error("cannot open CSV output: " + options.csvPath);
-        }
+    if (argc < 8 || argc > 9) {
+        std::cerr << "Usage: bst-benchmark VERSION CSV THREADS OPS REPEATS TREE_SIZE SEED [WORKLOAD]\n";
+        return 2;
+    }
 
-        for (const Workload& workload : workloads) {
-            if (!options.onlyWorkload.empty() && options.onlyWorkload != workload.name) {
-                continue;
-            }
-            for (const int threadCount : options.threadCounts) {
-                for (int repeat = 1; repeat <= options.repeats; ++repeat) {
-                    runSample(options, workload, threadCount, repeat, csv);
-                }
+    const std::string version = argv[1];
+    const std::string csvPath = argv[2];
+    const std::vector<int> threadCounts = parseThreads(argv[3]);
+    const std::uint64_t operationCount = std::stoull(argv[4]);
+    const int repeats = std::stoi(argv[5]);
+    const int treeSize = std::stoi(argv[6]);
+    const std::uint64_t seed = std::stoull(argv[7]);
+    const std::string onlyWorkload = argc == 9 ? argv[8] : "";
+
+    writeCsvHeader(csvPath);
+    for (const Workload& workload : workloads) {
+        if (!onlyWorkload.empty() && onlyWorkload != workload.name) {
+            continue;
+        }
+        for (int threadCount : threadCounts) {
+            for (int repeat = 1; repeat <= repeats; ++repeat) {
+                runSample(version, csvPath, workload, threadCount, repeat,
+                          operationCount, treeSize, seed);
             }
         }
-    } catch (const std::exception& error) {
-        std::cerr << "benchmark error: " << error.what() << '\n';
-        return 1;
     }
     return 0;
 }

@@ -99,13 +99,8 @@ compiler="${CXX:-g++}"
     "$repo_root/benchmarks/bst_benchmark.cpp" -o "$build_dir/bst-benchmark"
 
 "$build_dir/bst-benchmark" \
-    --version "$version" \
-    --csv "$csv_file" \
-    --threads "$threads" \
-    --operations "$operations" \
-    --repeats "$repeats" \
-    --tree-size "$tree_size" \
-    --seed "$seed"
+    "$version" "$csv_file" "$threads" "$operations" \
+    "$repeats" "$tree_size" "$seed"
 
 if (( run_perf )); then
     if ! command -v perf >/dev/null 2>&1; then
@@ -117,14 +112,8 @@ if (( run_perf )); then
     perf stat -e cycles,instructions,cache-misses,context-switches \
         -o "$perf_output" \
         "$build_dir/bst-benchmark" \
-        --version "$version" \
-        --csv /dev/null \
-        --threads "$perf_threads" \
-        --operations "$operations" \
-        --repeats 1 \
-        --tree-size "$tree_size" \
-        --seed "$seed" \
-        --workload high_read
+        "$version" /dev/null "$perf_threads" "$operations" \
+        1 "$tree_size" "$seed" high_read
     echo "perf counters written to $perf_output"
 fi
 
