@@ -1,0 +1,16 @@
+# started on Tue Dec  8 09:05:23 2026
+
+
+ Performance counter stats for '/tmp/tmp.8MlorL3m8T/bst-benchmark rw /dev/null 8 1000000 1 4096 4313 low_mixed':
+
+     5,989,681,522      cycles                                                      
+     3,160,315,385      instructions              #    0.53  insn per cycle         
+         9,276,841      cache-misses                                                
+           179,047      context-switches                                            
+
+       3.506962257 seconds time elapsed
+
+       0.952902000 seconds user
+       4.788976000 seconds sys
+
+
