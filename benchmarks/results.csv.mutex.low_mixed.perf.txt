@@ -1,0 +1,16 @@
+# started on Tue Dec  8 09:09:57 2026
+
+
+ Performance counter stats for '/tmp/tmp.S3mwdLctza/bst-benchmark mutex /dev/null 8 1000000 1 4096 4313 low_mixed':
+
+     2,332,095,543      cycles                                                      
+     1,990,937,643      instructions              #    0.85  insn per cycle         
+           360,969      cache-misses                                                
+            49,022      context-switches                                            
+
+       1.042204605 seconds time elapsed
+
+       0.478550000 seconds user
+       1.267901000 seconds sys
+
+
