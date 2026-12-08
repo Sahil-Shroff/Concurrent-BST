@@ -114,11 +114,15 @@ TEST(BinarySearchTreeTest, ConcurrentInsert) {
     // Shape varies with thread scheduling.
     const int numThreads = 6;
     const int keysPerThread = 100;
+    std::atomic<bool> start(false);
     std::atomic<int> failures(0);
     std::vector<std::thread> workers;
 
     for (int workerIndex = 0; workerIndex < numThreads; ++workerIndex) {
         workers.emplace_back([&, workerIndex]() {
+            while (!start.load()) {
+                std::this_thread::yield();
+            }
             for (int keyOffset = 0; keyOffset < keysPerThread; ++keyOffset) {
                 const int key = workerIndex * keysPerThread + keyOffset;
                 if (!bst.put(key, key * 10)) {
@@ -128,6 +132,7 @@ TEST(BinarySearchTreeTest, ConcurrentInsert) {
         });
     }
 
+    start.store(true);
     for (std::thread& worker : workers) {
         worker.join();
     }
@@ -135,7 +140,10 @@ TEST(BinarySearchTreeTest, ConcurrentInsert) {
     EXPECT_EQ(failures.load(), 0);
     for (int key = 0; key < numThreads * keysPerThread; ++key) {
         int value = -1;
-        ASSERT_TRUE(bst.get(key, value));
+        if (!bst.get(key, value)) {
+            ADD_FAILURE() << "Missing key " << key;
+            continue;
+        }
         EXPECT_EQ(value, key * 10);
     }
     EXPECT_EQ(bst.range(0, numThreads * keysPerThread - 1).size(),
@@ -172,4 +180,102 @@ TEST(BinarySearchTreeTest, ConcurrentGet) {
     }
 
     EXPECT_EQ(failures.load(), 0);
+}
+
+TEST(BinarySearchTreeTest, ConcurrentDelete) {
+    BinarySearchTree<int, int> bst;
+    const int keyCount = 128;
+    const int numThreads = 4;
+    std::atomic<bool> start(false);
+    std::atomic<int> failures(0);
+    std::vector<std::thread> workers;
+
+    // Ascending insertion order creates a right-skewed tree.
+    for (int key = 0; key < keyCount; ++key) {
+        ASSERT_TRUE(bst.put(key, key));
+    }
+
+    for (int workerIndex = 0; workerIndex < numThreads; ++workerIndex) {
+        workers.emplace_back([&, workerIndex]() {
+            while (!start.load()) {
+                std::this_thread::yield();
+            }
+            for (int key = workerIndex; key < keyCount; key += numThreads) {
+                if (!bst.del(key)) {
+                    ++failures;
+                }
+            }
+        });
+    }
+
+    start.store(true);
+    for (std::thread& worker : workers) {
+        worker.join();
+    }
+
+    EXPECT_EQ(failures.load(), 0);
+    for (int key = 0; key < keyCount; ++key) {
+        int value = -1;
+        EXPECT_FALSE(bst.get(key, value));
+    }
+    EXPECT_TRUE(bst.range(0, keyCount - 1).empty());
+}
+
+TEST(BinarySearchTreeTest, ConcurrentGetAndUpdate) {
+    BinarySearchTree<int, int> bst;
+    const int keyCount = 32;
+    const int writerCount = 4;
+    const int readerCount = 4;
+    const int numPasses = 100;
+    std::atomic<bool> start(false);
+    std::atomic<int> failures(0);
+    std::vector<std::thread> workers;
+
+    for (int key = 0; key < keyCount; ++key) {
+        ASSERT_TRUE(bst.put(key, 0));
+    }
+
+    for (int workerIndex = 0; workerIndex < writerCount; ++workerIndex) {
+        workers.emplace_back([&, workerIndex]() {
+            while (!start.load()) {
+                std::this_thread::yield();
+            }
+            for (int pass = 0; pass < numPasses; ++pass) {
+                for (int key = 0; key < keyCount; ++key) {
+                    if (!bst.put(key, workerIndex + 1)) {
+                        ++failures;
+                    }
+                }
+            }
+        });
+    }
+
+    for (int readerIndex = 0; readerIndex < readerCount; ++readerIndex) {
+        workers.emplace_back([&]() {
+            while (!start.load()) {
+                std::this_thread::yield();
+            }
+            for (int pass = 0; pass < numPasses; ++pass) {
+                for (int key = 0; key < keyCount; ++key) {
+                    int value = -1;
+                    if (!bst.get(key, value) || value < 0 || value > writerCount) {
+                        ++failures;
+                    }
+                }
+            }
+        });
+    }
+
+    start.store(true);
+    for (std::thread& worker : workers) {
+        worker.join();
+    }
+
+    EXPECT_EQ(failures.load(), 0);
+    for (int key = 0; key < keyCount; ++key) {
+        int value = -1;
+        ASSERT_TRUE(bst.get(key, value));
+        EXPECT_GE(value, 1);
+        EXPECT_LE(value, writerCount);
+    }
 }

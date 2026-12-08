@@ -1,5 +1,5 @@
 CXX := g++
-CXXFLAGS := -std=c++11 -Wall -Wextra -pedantic -pthread
+CXXFLAGS := -std=c++17 -Wall -Wextra -pedantic -pthread
 
 SEQ_TARGET := seq.exe
 PARALLEL_TARGET := parallel.exe
