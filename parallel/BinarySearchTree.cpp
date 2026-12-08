@@ -11,38 +11,38 @@ BinarySearchTree<T, U>::BinarySearchTree() {
 
 template<typename T, typename U>
 bool BinarySearchTree<T, U>::get(T key, U& result) {
-    treeLock.shared_lock();
+    treeLock.lock_shared()();
     if (root == NULL) {
-        treeLock.shared_unlock();
+        treeLock.unlock_shared()();
         result = U();
         return false;
     }
 
     TreeNode<T, U>* currentNode = root;
-    currentNode->nodeLock.shared_lock();
-    treeLock.shared_unlock();
+    currentNode->nodeLock.lock_shared()();
+    treeLock.unlock_shared()();
 
     while (currentNode != NULL) {
         if (key == currentNode->key) {
             result = currentNode->value;
-            currentNode->nodeLock.shared_unlock();
+            currentNode->nodeLock.unlock_shared()();
             return true;
         } else if (key < currentNode->key && currentNode->leftChild != NULL) {
             TreeNode<T, U>* child = currentNode->leftChild;
             TreeNode<T, U>* parent = currentNode;
             // lock child first
-            child->nodeLock.shared_lock();
+            child->nodeLock.lock_shared()();
             currentNode = currentNode->leftChild;
-            parent->nodeLock.shared_unlock();
+            parent->nodeLock.unlock_shared()();
         } else if (key > currentNode->key && currentNode->rightChild != NULL) {
             TreeNode<T, U>* child = currentNode->rightChild;
             TreeNode<T, U>* parent = currentNode;
             // lock child first
-            child->nodeLock.shared_lock();
+            child->nodeLock.lock_shared()();
             currentNode = currentNode->rightChild;
-            parent->nodeLock.shared_unlock();
+            parent->nodeLock.unlock_shared()();
         } else {
-            currentNode->nodeLock.shared_unlock();
+            currentNode->nodeLock.unlock_shared()();
             result = U();
             return false;
         }
